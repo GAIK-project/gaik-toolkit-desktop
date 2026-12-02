@@ -1,6 +1,6 @@
 {
   "name": "gaik-toolkit-desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Experimental desktop app for the GAIK Toolkit: extract, parse, classify and transcribe local files with your own model key",
   "author": "GAIK Project",
   "license": "MIT",

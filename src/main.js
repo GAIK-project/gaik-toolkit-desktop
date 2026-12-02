@@ -161,7 +161,8 @@ function runStep(name, cmd, args) {
       UV_PYTHON_INSTALL_DIR: userPath("python"),
       UV_PYTHON_INSTALL_BIN: "0",
       UV_PYTHON_INSTALL_REGISTRY: "0",
-      UV_CACHE_DIR: userPath("cache"),
+      // Not "cache": on Windows that is the same folder as Chromium's own "Cache".
+      UV_CACHE_DIR: userPath("uv-cache"),
       // The operating system's certificates, so a company proxy that inspects TLS works.
       UV_SYSTEM_CERTS: "1",
     };
