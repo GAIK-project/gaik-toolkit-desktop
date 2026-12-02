@@ -37,6 +37,8 @@ run it. Nothing else needs to be installed first.
   a few seconds. Nothing is added to `PATH` or the registry.
 - The app opens on **Get started**: it shows the engine installing, asks for your model
   key, and offers three sample invoices to try.
+- Uninstalling removes the app and its engine. Your settings and history stay in the
+  app's data folder for a later install.
 
 Parsing documents that have a text layer works without a key.
 
