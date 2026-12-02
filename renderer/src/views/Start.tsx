@@ -1,7 +1,7 @@
 import { Check, Loader2, AlertCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { gaik, type EngineState } from "../bridge";
-import { Button, ViewHeader, cx } from "../ui";
+import { Button, InstallLine, ViewHeader, cx } from "../ui";
 
 type StepState = "done" | "working" | "todo" | "failed";
 
@@ -48,11 +48,12 @@ export function Start({
                 ready
                   ? `GAIK toolkit ${engine.health?.gaik ?? ""} runs locally.`
                   : engine.phase === "installing"
-                    ? "First start only: Python and the GAIK toolkit are downloaded, about 300 MB. This takes a few minutes."
+                    ? "First start only: Python and the GAIK toolkit are downloaded, about 120 MB. This takes a few minutes."
                     : engine.phase === "error"
                       ? (engine.error ?? "See the log for details.")
                       : "This takes a few seconds."
               }
+              detail={engine.phase === "installing" ? engine.progress : null}
               action={
                 engine.phase === "error" && (
                   <>
@@ -67,10 +68,10 @@ export function Start({
             <Step
               number={2}
               state={configured ? "done" : "todo"}
-              title={configured ? "Your model is connected" : "Add your model key"}
+              title={configured ? "Your model key is added" : "Add your model key"}
               body={
                 configured
-                  ? `${engine.health?.model} (${engine.health?.provider}). Change it in Settings.`
+                  ? `${engine.health?.model} (${engine.health?.provider}). Test the connection in Settings.`
                   : "Azure OpenAI or OpenAI. The key is stored encrypted on this computer. Parsing documents that have a text layer works without a key."
               }
               action={
@@ -130,12 +131,14 @@ function Step({
   state,
   title,
   body,
+  detail,
   action,
 }: {
   number: number;
   state: StepState;
   title: string;
   body: string;
+  detail?: string | null;
   action?: ReactNode;
 }) {
   return (
@@ -163,6 +166,11 @@ function Step({
       <div className="min-w-0 flex-1" aria-live="polite">
         <h3 className="font-semibold">{title}</h3>
         <p className="selectable mt-0.5 text-muted">{body}</p>
+        {detail && (
+          <div className="mt-1.5">
+            <InstallLine text={detail} />
+          </div>
+        )}
         {action && <div className="mt-3 flex flex-wrap gap-2">{action}</div>}
       </div>
     </li>

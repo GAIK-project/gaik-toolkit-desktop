@@ -7,8 +7,15 @@ Run with the engine's Python (the packages in sidecar/requirements.txt plus pyte
 
 from __future__ import annotations
 
+import json
 import os
+import signal
+import socket
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -26,7 +33,8 @@ for name in (
 ):
     os.environ.pop(name, None)
 os.environ["LLM_PROVIDER"] = "azure"
-sys.path.insert(0, str(Path(__file__).parent))
+SIDECAR = Path(__file__).parent
+sys.path.insert(0, str(SIDECAR))
 
 import pymupdf  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -255,6 +263,148 @@ def test_a_broken_saved_field_list_is_a_clear_error(client):
     )
     assert response.status_code == 400
     assert "Generate the fields again" in response.json()["error"]
+
+
+def test_excel_export_keeps_text_that_starts_with_equals_as_text(client, tmp_path):
+    target = tmp_path / "eq.xlsx"
+    sheets = [{"name": "R", "columns": ["Text"], "rows": [['=HYPERLINK("x")']]}]
+    response = client.post(
+        "/export/xlsx", headers=AUTH, json={"path": str(target), "sheets": sheets}
+    )
+    assert response.status_code == 200
+    cell = load_workbook(target)["R"]["A2"]
+    assert cell.value == '=HYPERLINK("x")'
+    assert cell.data_type == "s"
+
+
+@pytest.mark.parametrize("mode", ["auto", "vision"])
+def test_a_password_protected_pdf_is_a_clear_error(client, tmp_path, mode):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 90), "Secret invoice " * 20)
+    path = tmp_path / "locked.pdf"
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="u", owner_pw="o")
+    response = client.post(
+        "/parse", headers=AUTH, json={"path": str(path), "mode": mode}
+    )
+    assert response.status_code == 400
+    assert "password protected" in response.json()["error"]
+
+
+def test_only_the_first_page_decides_whether_a_pdf_is_a_scan(tmp_path):
+    doc = pymupdf.open()
+    doc.new_page()  # a scanned cover page
+    doc.new_page().insert_text((72, 90), "Plenty of text on page two. " * 20)
+    path = tmp_path / "cover.pdf"
+    doc.save(path)
+    assert server.first_page_is_scan(path)
+    assert server.local_text(path) is not None  # the whole file has a text layer
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _engine_env(port: int) -> dict[str, str]:
+    return {
+        **os.environ,
+        "GAIK_DESKTOP_TOKEN": "test-token",
+        "GAIK_DESKTOP_PORT": str(port),
+        "GAIK_DESKTOP_WATCH_PARENT": "1",
+    }
+
+
+def _request(port: int, method: str, route: str, body=None, timeout: float = 60):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"authorization": "Bearer test-token"}
+    if data:
+        headers["content-type"] = "application/json"
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}{route}", data=data, method=method, headers=headers
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.status
+
+
+def _wait_for_health(port: int, seconds: float = 60) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            if _request(port, "GET", "/health", timeout=5) == 200:
+                return
+        except OSError:
+            time.sleep(0.3)
+    raise AssertionError("the engine did not start")
+
+
+def test_the_engine_answers_while_it_watches_its_parent(tmp_path):
+    """Runs the engine as the app does. A parent watch that reads stdin made the
+    first Excel export (it imports numpy) hang for good on Windows."""
+    port = _free_port()
+    engine = subprocess.Popen(
+        [sys.executable, str(SIDECAR / "server.py")],
+        env=_engine_env(port),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        _wait_for_health(port)
+        body = {
+            "path": str(tmp_path / "out.xlsx"),
+            "sheets": [{"name": "R", "columns": ["Total"], "rows": [[1]]}],
+        }
+        assert _request(port, "POST", "/export/xlsx", body) == 200
+        assert (tmp_path / "out.xlsx").stat().st_size > 0
+    finally:
+        engine.kill()
+        engine.communicate()
+
+
+PARENT = """
+import os, subprocess, sys
+engine = subprocess.Popen([sys.executable, sys.argv[1]], stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(engine.pid, flush=True)
+sys.stdin.readline()  # the test says when to go
+os._exit(0)  # leaves the engine behind, as a crash of the app would
+"""
+
+
+def test_the_engine_stops_when_its_parent_is_gone():
+    port = _free_port()
+    parent = subprocess.Popen(
+        [sys.executable, "-c", PARENT, str(SIDECAR / "server.py")],
+        env=_engine_env(port),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    engine_pid = None
+    try:
+        engine_pid = int(parent.stdout.readline())
+        _wait_for_health(port)
+        parent.communicate("go\n", timeout=30)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            try:
+                _request(port, "GET", "/health", timeout=2)
+            except urllib.error.HTTPError:
+                pass  # something still answers
+            except OSError:
+                return  # nothing answers on the port: the engine is gone
+            time.sleep(0.5)
+        raise AssertionError("the engine outlived its parent")
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.communicate()
+        if engine_pid is not None:
+            try:
+                os.kill(engine_pid, signal.SIGTERM)
+            except OSError:
+                pass
 
 
 def test_blank_classes_do_not_count(client, text_pdf):

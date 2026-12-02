@@ -33,3 +33,14 @@ jobs:
       - run: uv venv --python 3.12 .venv
       - run: uv pip install --python .venv/bin/python -r sidecar/requirements.txt pytest
       - run: .venv/bin/python -m pytest sidecar/test_offline.py -q
+
+  engine-windows:
+    # The app ships for Windows, and some engine faults show only there.
+    name: Engine on Windows (offline tests, no model key)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv venv --python 3.12 .venv
+      - run: uv pip install --python .venv/Scripts/python.exe -r sidecar/requirements.txt pytest
+      - run: .venv/Scripts/python.exe -m pytest sidecar/test_offline.py -q

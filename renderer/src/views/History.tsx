@@ -142,7 +142,7 @@ function TextRun({ run, extension }: { run: Run; extension: "md" | "txt" }) {
           </div>
         </div>
       )}
-      {row && <TextPane name={row.name} text={row.text} extension={extension} />}
+      {row && <TextPane key={index} name={row.name} text={row.text} extension={extension} />}
     </div>
   );
 }

@@ -9,8 +9,8 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useState, type ButtonHTMLAttributes, type DragEvent, type ReactNode } from "react";
-import { gaik, type EngineState, type SaveResult } from "./bridge";
+import { useEffect, useState, type ButtonHTMLAttributes, type DragEvent, type ReactNode } from "react";
+import { gaik, type EngineState, type PickedFile, type SaveResult } from "./bridge";
 import { formatSize, type Item, type Status } from "./lib";
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -118,6 +118,7 @@ export function ViewHeader({ title, children }: { title: string; children?: Reac
 
 export function RunButton({
   running,
+  stopping,
   disabled,
   done,
   total,
@@ -126,6 +127,7 @@ export function RunButton({
   label,
 }: {
   running: boolean;
+  stopping: boolean;
   disabled: boolean;
   done: number;
   total: number;
@@ -134,9 +136,19 @@ export function RunButton({
   label: string;
 }) {
   return running ? (
-    <Button onClick={onStop} icon={<Square className="size-3.5" />}>
-      Stop after {done}/{total}
-    </Button>
+    <>
+      <span className="text-xs text-muted tabular-nums" aria-live="polite">
+        {done} of {total}
+      </span>
+      <Button
+        onClick={onStop}
+        disabled={stopping}
+        title={stopping ? "Files being read now finish first" : undefined}
+        icon={stopping ? <Loader2 className="spin size-3.5" /> : <Square className="size-3.5" />}
+      >
+        {stopping ? "Stopping…" : "Stop"}
+      </Button>
+    </>
   ) : (
     <Button variant="primary" disabled={disabled} onClick={onRun} icon={<Play className="size-3.5" />}>
       {label}
@@ -154,20 +166,36 @@ export function FileDrop({
   hint,
 }: {
   extensions: string[];
-  onAdd: (files: Awaited<ReturnType<typeof gaik.files.pick>>) => void;
+  onAdd: (files: PickedFile[]) => void;
   empty: boolean;
   children?: ReactNode;
   toolbar?: ReactNode;
   hint: string;
 }) {
   const [over, setOver] = useState(false);
-  const pick = async (kind: "files" | "folder") => onAdd(await gaik.files.pick({ kind, extensions }));
+  const [nothing, setNothing] = useState(0); // when the last pick held nothing readable
+  const take = (files: PickedFile[] | null) => {
+    if (!files) return; // the picker was closed
+    setNothing(files.length ? 0 : Date.now());
+    if (files.length) onAdd(files);
+  };
+  const pick = async (kind: "files" | "folder") => take(await gaik.files.pick({ kind, extensions }));
   const drop = async (event: DragEvent) => {
     event.preventDefault();
     setOver(false);
     const paths = Array.from(event.dataTransfer.files).map((f) => gaik.files.pathFor(f));
-    if (paths.length) onAdd(await gaik.files.expand(paths, extensions));
+    if (paths.length) take(await gaik.files.expand(paths, extensions));
   };
+  useEffect(() => {
+    if (!nothing) return;
+    const timer = setTimeout(() => setNothing(0), 5000);
+    return () => clearTimeout(timer);
+  }, [nothing]);
+  const nothingNote = nothing > 0 && (
+    <span className="rise text-xs text-danger" role="status">
+      No files this tool can read
+    </span>
+  );
   const buttons = (
     <>
       <Button onClick={() => pick("files")} icon={<FilePlus2 className="size-4" />}>
@@ -196,11 +224,13 @@ export function FileDrop({
           <p className="text-[15px] font-medium">Drop files or a folder here</p>
           <p className="max-w-sm text-muted">{hint}</p>
           <div className="mt-1 flex gap-2">{buttons}</div>
+          {nothingNote}
         </div>
       ) : (
         <>
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
             {buttons}
+            {nothingNote}
             <div className="ml-auto flex min-w-0 items-center gap-2">{toolbar}</div>
           </div>
           {children}
@@ -317,9 +347,10 @@ export function EngineNotice({
       title={engine.phase === "installing" ? "Installing the engine" : "Starting the engine"}
       body={
         engine.phase === "installing"
-          ? "First start only: downloading Python and the GAIK toolkit, about 300 MB."
+          ? "First start only: Python and the GAIK toolkit are downloaded, about 120 MB."
           : "This takes a few seconds."
       }
+      detail={engine.phase === "installing" ? engine.progress : null}
     />
   );
 }
@@ -327,12 +358,14 @@ export function EngineNotice({
 function Notice({
   title,
   body,
+  detail,
   action,
   spinner,
   bad,
 }: {
   title: string;
   body: string;
+  detail?: string | null;
   action?: ReactNode;
   spinner?: boolean;
   bad?: boolean;
@@ -343,7 +376,18 @@ function Notice({
       {bad && <AlertCircle className="mb-1 size-5 text-danger" />}
       <p className="text-[15px] font-medium">{title}</p>
       <p className="selectable max-w-md text-muted">{body}</p>
+      {detail && <InstallLine text={detail} />}
       {action && <div className="mt-2 flex gap-2">{action}</div>}
     </div>
+  );
+}
+
+/** The latest line of a first install, so a long download visibly moves. */
+export function InstallLine({ text }: { text: string }) {
+  return (
+    // Not announced: it changes several times a second.
+    <p className="max-w-md truncate text-xs text-muted tabular-nums" title={text} aria-live="off">
+      {text}
+    </p>
   );
 }

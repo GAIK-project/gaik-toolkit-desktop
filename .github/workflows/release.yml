@@ -30,6 +30,10 @@ jobs:
           fi
       - run: bun install --frozen-lockfile
       - run: bun run check
+      # The engine's own tests on Windows, where the installer runs.
+      - run: uv venv --python 3.12 .venv
+      - run: uv pip install --python .venv/Scripts/python.exe -r sidecar/requirements.txt pytest
+      - run: .venv/Scripts/python.exe -m pytest sidecar/test_offline.py -q
       # Bundles the runner's uv into the installer, so the app needs no uv or Python.
       - run: bun run dist
       - name: Publish the release
@@ -43,4 +47,4 @@ jobs:
 
           The installer is not code-signed, so Windows SmartScreen shows \"Windows protected your PC\" when you open it: choose **More info**, then **Run anyway**.
 
-          The first start downloads Python and the GAIK toolkit (about 350 MB) and needs an internet connection. No Python or other tools need to be installed beforehand."
+          The first start downloads Python and the GAIK toolkit (about 120 MB) and needs an internet connection. No Python or other tools need to be installed beforehand."

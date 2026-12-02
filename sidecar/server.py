@@ -63,14 +63,6 @@ async def permission_error(_request: Request, _exc: PermissionError):
     )
 
 
-@app.exception_handler(ValidationError)
-async def validation_error(_request: Request, _exc: ValidationError):
-    return JSONResponse(
-        {"error": "The saved field list could not be read. Generate the fields again."},
-        status_code=400,
-    )
-
-
 @app.exception_handler(Exception)
 async def unexpected_error(_request: Request, exc: Exception):
     return JSONResponse({"error": _provider_message(exc)}, status_code=500)
@@ -120,10 +112,27 @@ def existing(path: str) -> Path:
     return p
 
 
-def pdf_text(path: Path) -> tuple[str, int]:
+def _open_pdf(path: Path):
     import pymupdf as fitz
 
-    with fitz.open(path) as doc:
+    doc = fitz.open(path)
+    if doc.needs_pass:
+        doc.close()
+        raise UserError(
+            f"{path.name} is password protected. Remove the password and try again."
+        )
+    return doc
+
+
+def first_page_is_scan(path: Path) -> bool:
+    """True when a PDF's first page has no text layer to speak of."""
+    with _open_pdf(path) as doc:
+        text = doc[0].get_text() if doc.page_count else ""
+    return len(text.strip()) < MIN_CHARS_PER_PAGE
+
+
+def pdf_text(path: Path) -> tuple[str, int]:
+    with _open_pdf(path) as doc:
         pages = [page.get_text() for page in doc]
     return "\n\n".join(pages).strip(), len(pages)
 
@@ -156,6 +165,8 @@ def vision_markdown(path: Path) -> str:
 
 def document_text(path: Path, mode: str) -> tuple[str, str]:
     """Returns (text, how): how is "local" or "vision"."""
+    if mode == "vision" and path.suffix.lower() == ".pdf":
+        _open_pdf(path).close()  # a locked PDF is named before any model call
     if mode != "vision":
         text = local_text(path)
         if text is not None:
@@ -324,15 +335,20 @@ def restore_schema(body: SchemaRestoreRequest):
     from pydantic import Field as PydanticField
 
     data = body.requirements_json
-    if "parent_requirements" not in data:
-        requirements = ExtractionRequirements.model_validate(data)
-        return _remember(
-            create_extraction_model(requirements), requirements, body.requirements
-        )
+    try:
+        if "parent_requirements" not in data:
+            requirements = ExtractionRequirements.model_validate(data)
+            return _remember(
+                create_extraction_model(requirements), requirements, body.requirements
+            )
+        composite = CompositeExtractionRequirements.model_validate(data)
+    except ValidationError as exc:
+        raise UserError(
+            "The saved field list could not be read. Generate the fields again."
+        ) from exc
 
     # One parent record with repeated groups: the parent's fields plus one list
     # per group, the same shape SchemaGenerator builds.
-    composite = CompositeExtractionRequirements.model_validate(data)
     parent = create_extraction_model(composite.parent_requirements)
     fields: dict[str, Any] = {
         name: (info.annotation, info) for name, info in parent.model_fields.items()
@@ -385,7 +401,12 @@ def classify(body: ClassifyRequest):
     classes = [c.strip() for c in body.classes if c.strip()]
     if len(classes) < 2:
         raise UserError("Add at least two classes.")
-    result = DocumentClassifier(config=llm_config()).classify(str(path), classes)
+    # The classifier reads a PDF's first page. When that page is a scan, it reads
+    # it as a page image.
+    scan = path.suffix.lower() == ".pdf" and first_page_is_scan(path)
+    result = DocumentClassifier(config=llm_config()).classify(
+        str(path), classes, parser="vision" if scan else None
+    )
     entry = next(iter(result.values()), None) if isinstance(result, dict) else None
     if not isinstance(entry, dict):
         raise UserError(f"{path.name} could not be classified.")
@@ -436,11 +457,14 @@ def export_xlsx(body: ExportRequest):
         used.add(name.lower())
         ws = workbook.create_sheet(name)
         columns = [str(c) for c in sheet.get("columns", [])]
-        ws.append(columns)
+        for row in [columns, *sheet.get("rows", [])]:
+            ws.append([_cell(v) for v in row])
+            for cell in ws[ws.max_row]:
+                # Text from a document stays text: openpyxl would write "=..." as a formula.
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
         for cell in ws[1]:
             cell.font = Font(bold=True)
-        for row in sheet.get("rows", []):
-            ws.append([_cell(v) for v in row])
         ws.freeze_panes = "A2"
         for i, column in enumerate(columns, start=1):
             width = max(
@@ -475,16 +499,50 @@ def _exit_with_parent() -> None:
     """Stops the engine when the app that started it is gone.
 
     The app holds this process's stdin open. If the app quits, crashes or is
-    killed, the pipe closes and the read below returns, so the engine never
-    outlives it.
+    killed, the pipe closes, so the engine never outlives it. On Windows the pipe
+    is only peeked at, never read: a thread blocked reading it makes every other
+    thread that loads a native library (numpy, which the Excel export imports,
+    for one) wait for that read, and the engine would stop answering for good.
     """
     import sys
-    import threading
 
-    def watch() -> None:
+    if sys.platform != "win32":
+
+        def watch() -> None:
+            try:
+                sys.stdin.buffer.read()
+            finally:
+                os._exit(0)
+
+    else:
+        import ctypes
+        import msvcrt
+        import time
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+        kernel32.PeekNamedPipe.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
         try:
-            sys.stdin.buffer.read()
-        finally:
+            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        except (AttributeError, OSError, ValueError):
+            return  # no stdin at all: not started by the app
+        if kernel32.GetFileType(handle) != 3:  # FILE_TYPE_PIPE: started by the app
+            return
+
+        def watch() -> None:
+            waiting = wintypes.DWORD()
+            while kernel32.PeekNamedPipe(
+                handle, None, 0, None, ctypes.byref(waiting), None
+            ):
+                time.sleep(1)
             os._exit(0)
 
     threading.Thread(target=watch, daemon=True).start()

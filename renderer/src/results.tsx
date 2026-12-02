@@ -52,6 +52,13 @@ export function ExtractTable({
             <tr
               key={row.id}
               onClick={() => onSelect(row.id)}
+              onKeyDown={(e) => {
+                if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault();
+                  onSelect(row.id);
+                }
+              }}
+              tabIndex={0}
               aria-selected={selected === row.id}
               className={cx(
                 "group cursor-default",
@@ -180,7 +187,10 @@ export function ExtractExports({
       <Button onClick={async () => saved.report(await gaik.save.xlsx({ defaultName: `${name}.xlsx`, sheets: sheets() }))}>
         Excel
       </Button>
-      <Button onClick={async () => saved.report(await gaik.save.text({ defaultName: `${name}.csv`, content: toCsv(sheets()[0]) }))}>
+      <Button
+        title={fields.some((f) => f.children) ? "The main table only. Excel also has the repeated groups." : undefined}
+        onClick={async () => saved.report(await gaik.save.text({ defaultName: `${name}.csv`, content: toCsv(sheets()[0]) }))}
+      >
         CSV
       </Button>
       <Button

@@ -9,7 +9,10 @@ const {
   mergeForm,
   parseEnvLines,
   publicView,
+  redact,
+  secretValues,
   settingsToEnv,
+  withoutModelVars,
 } = require("../src/settings");
 
 test("parseEnvLines keeps valid pairs and skips the rest", () => {
@@ -89,4 +92,35 @@ test("the store writes secrets encrypted and reads them back", () => {
 test("extra variables cannot change what the engine runs", () => {
   const env = parseEnvLines("PATH=C:/evil\nPYTHONPATH=x\nGAIK_DESKTOP_TOKEN=y\nUV_INDEX=z\nHTTPS_PROXY=http://proxy:8080\nAITTA_API_KEY=k");
   assert.deepEqual(env, { HTTPS_PROXY: "http://proxy:8080", AITTA_API_KEY: "k" });
+});
+
+test("the shell's model variables are left out, everything else stays", () => {
+  const env = withoutModelVars({
+    PATH: "C:/bin",
+    HTTPS_PROXY: "http://proxy:8080",
+    AZURE_API_KEY: "a",
+    OPENAI_MODEL: "m",
+    LLM_PROVIDER: "openai",
+    GOOGLE_APPLICATION_CREDENTIALS: "c.json",
+    EMBEDDING_MODEL: "e",
+  });
+  assert.deepEqual(env, { PATH: "C:/bin", HTTPS_PROXY: "http://proxy:8080" });
+});
+
+test("secrets are hidden in log lines, the longest first", () => {
+  const secrets = secretValues({
+    AZURE_API_KEY: "abcdefgh12345678",
+    GAIK_DESKTOP_TOKEN: "abcdefgh",
+    AZURE_ENDPOINT: "https://not-a-secret.example",
+    SHORT_KEY: "1234567",
+  });
+  assert.deepEqual(secrets, ["abcdefgh12345678", "abcdefgh"]);
+  assert.equal(
+    redact("Illegal header value b'Bearer abcdefgh12345678' token abcdefgh", secrets),
+    "Illegal header value b'Bearer [hidden]' token [hidden]",
+  );
+  assert.equal(
+    redact("error: failed to connect to http://me:p4ss@proxy.example:8080 (see https://docs.astral.sh/uv)", []),
+    "error: failed to connect to http://[hidden]@proxy.example:8080 (see https://docs.astral.sh/uv)",
+  );
 });

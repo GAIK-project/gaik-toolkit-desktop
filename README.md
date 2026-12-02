@@ -32,8 +32,9 @@ run it. Nothing else needs to be installed first.
 
 - The installer is not code-signed, so Windows SmartScreen shows "Windows protected your
   PC". Choose **More info**, then **Run anyway**.
-- The first start downloads Python and the GAIK toolkit (about 350 MB) into the app's data
-  folder and needs an internet connection; later starts take a few seconds.
+- The first start downloads Python and the GAIK toolkit (about 120 MB, 350 MB once
+  installed) into the app's data folder and needs an internet connection; later starts take
+  a few seconds. Nothing is added to `PATH` or the registry.
 - The app opens on **Get started**: it shows the engine installing, asks for your model
   key, and offers three sample invoices to try.
 
@@ -63,14 +64,15 @@ Electron main process (src/)      window, settings, file pickers, engine lifecyc
  └─ engine (sidecar/server.py)    FastAPI over gaik, 127.0.0.1 on a free port, per-run token
 ```
 
-- The engine runs `gaik` 0.9.0 with CPU-only extras (no torch). Requests name files by
+- The engine runs `gaik` 0.12.0 with CPU-only extras (no torch). Requests name files by
   path, so documents are never copied.
 - The engine is uv's own Python plus a folder of packages, not a virtual environment: a
   virtual environment's `python.exe` is a launcher generated on each computer, and managed
   Windows computers refuse to run such unsigned launchers.
 - Model keys are encrypted with the operating system's secure storage (Electron
   `safeStorage`) and handed to the engine as environment variables. The settings page
-  never receives a saved key back.
+  never receives a saved key back, and the log hides it. Model variables already set in
+  your own environment are not used.
 - **Other environment variables** in Settings accepts any `KEY=VALUE` that gaik reads, for
   example `LLM_PROVIDER=aitta` with `AITTA_API_KEY` for CSC Aitta.
 

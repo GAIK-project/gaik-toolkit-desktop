@@ -56,7 +56,7 @@ export function TextTool({
   const reset = queue.reset;
   useEffect(() => reset(), [settingsKey, reset]);
   const ready = usable(engine, needsModel);
-  const pending = queue.items.some((i) => i.status !== "done");
+  const pending = !queue.items.length || queue.items.some((i) => i.status !== "done");
   const current =
     queue.items.find((i) => i.id === selected && i.result) ?? queue.items.find((i) => i.result);
 
@@ -76,13 +76,18 @@ export function TextTool({
   return (
     <>
       <ViewHeader title={title}>
-        {options}
+        {options && (
+          <fieldset disabled={queue.running} className="m-0 flex items-center gap-2 border-0 p-0">
+            {options}
+          </fieldset>
+        )}
         <SaveAllButton
           extension={extension}
           rows={queue.items.filter((i) => i.result).map((i) => ({ name: i.name, text: i.result!.text }))}
         />
         <RunButton
           running={queue.running}
+          stopping={queue.stopping}
           disabled={!ready || !queue.items.length}
           done={queue.done}
           total={queue.items.length}
@@ -125,7 +130,13 @@ export function TextTool({
             </FileDrop>
           </div>
           {current?.result && (
-            <TextPane name={current.name} text={current.result.text} extension={extension} note={current.result.note} />
+            <TextPane
+              key={current.id}
+              name={current.name}
+              text={current.result.text}
+              extension={extension}
+              note={current.result.note}
+            />
           )}
         </div>
       )}

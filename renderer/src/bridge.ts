@@ -11,7 +11,8 @@ export interface EngineState {
     model: string | null;
     provider: string | null;
   } | null;
-  log: string[];
+  /** The latest line of a first install, while it runs. */
+  progress: string | null;
 }
 
 export interface PickedFile {
@@ -31,7 +32,7 @@ export interface SettingsView {
   fromEnvironment?: boolean;
 }
 
-export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string };
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string; engineDown?: boolean };
 export type SaveResult =
   | { ok: true; path: string; count?: number }
   | { ok: false; canceled?: boolean; error?: string };
@@ -51,10 +52,12 @@ export interface Bridge {
   api<T>(route: string, body?: unknown): Promise<ApiResult<T>>;
   settings: {
     get(): Promise<SettingsView>;
-    save(form: Record<string, unknown>): Promise<{ ok: boolean; error?: string; settings?: SettingsView }>;
+    save(
+      form: Record<string, unknown>,
+    ): Promise<{ ok: boolean; error?: string; restarting?: boolean; settings?: SettingsView }>;
   };
   files: {
-    pick(options: { kind: "files" | "folder"; extensions: string[] }): Promise<PickedFile[]>;
+    pick(options: { kind: "files" | "folder"; extensions: string[] }): Promise<PickedFile[] | null>;
     expand(paths: string[], extensions: string[]): Promise<PickedFile[]>;
     reveal(file: string): Promise<void>;
     pathFor(file: File): string;

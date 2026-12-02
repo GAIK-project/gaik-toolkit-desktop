@@ -24,7 +24,10 @@ const {
   createStore,
   mergeForm,
   publicView,
+  redact,
+  secretValues,
   settingsToEnv,
+  withoutModelVars,
 } = require("./settings");
 const { expandPaths, writeAll } = require("./files");
 
@@ -39,6 +42,8 @@ let win = null;
 let logStream = null;
 let quitting = false;
 let startToken = 0;
+let secrets = []; // values the log never shows
+let progressTimer = null;
 const children = new Set();
 const engine = {
   phase: "starting", // installing | starting | ready | error
@@ -46,7 +51,7 @@ const engine = {
   health: null,
   port: null,
   token: null,
-  log: [],
+  progress: null, // the latest line of the install, shown while it runs
 };
 
 const userPath = (...parts) => path.join(app.getPath("userData"), ...parts);
@@ -70,33 +75,62 @@ function engineView() {
     phase: engine.phase,
     error: engine.error,
     health: engine.health,
-    log: engine.log.slice(-200),
+    progress: engine.phase === "installing" ? engine.progress : null,
   };
+}
+
+function sendEngine() {
+  if (win && !win.isDestroyed()) win.webContents.send("engine", engineView());
 }
 
 function setPhase(phase, error = null) {
   engine.phase = phase;
   engine.error = error;
-  if (win && !win.isDestroyed()) win.webContents.send("engine", engineView());
+  if (phase !== "installing") engine.progress = null;
+  sendEngine();
 }
 
 function log(source, text) {
-  for (const line of String(text).split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const entry = `[${source}] ${line}`;
-    engine.log.push(entry);
-    if (engine.log.length > 500) engine.log.shift();
-    logStream?.write(`${new Date().toISOString()} ${entry}\n`);
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = redact(raw, secrets).trim();
+    if (!line) continue;
+    logStream?.write(`${new Date().toISOString()} [${source}] ${line}\n`);
+    if (source === "uv" && engine.phase === "installing") {
+      engine.progress = line.slice(0, 120);
+      // At most a few updates a second: uv prints a line per package.
+      progressTimer ??= setTimeout(() => {
+        progressTimer = null;
+        sendEngine();
+      }, 250);
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
 // Child processes
 // ---------------------------------------------------------------------------
+/** Logs a stream by whole lines, so a secret split across two reads is still hidden. */
+function logLines(stream, name) {
+  if (!stream) return;
+  stream.setEncoding("utf8"); // a path may hold multi-byte characters
+  let rest = "";
+  stream.on("data", (chunk) => {
+    const lines = (rest + chunk).split(/\r?\n/);
+    rest = lines.pop();
+    for (const line of lines) log(name, line);
+  });
+  stream.on("end", () => rest && log(name, rest));
+}
+
 function track(child, name) {
   children.add(child);
-  child.stdout?.on("data", (d) => log(name, d));
-  child.stderr?.on("data", (d) => log(name, d));
+  logLines(child.stdout, name);
+  logLines(child.stderr, name);
+  // A program that cannot start (blocked by policy, removed) must not take the app down.
+  child.on("error", (err) => {
+    children.delete(child);
+    log(name, err.message);
+  });
   child.on("exit", () => children.delete(child));
   return child;
 }
@@ -117,15 +151,26 @@ function stopChildren() {
 
 function runStep(name, cmd, args) {
   return new Promise((resolve, reject) => {
-    // uv brings its own Python: the engine must not depend on whatever Python
-    // the computer has (none, an old one, or the Microsoft Store placeholder).
-    const env = { ...process.env, UV_PYTHON_PREFERENCE: "only-managed" };
+    const env = {
+      ...process.env,
+      // uv brings its own Python: the engine must not depend on whatever Python
+      // the computer has (none, an old one, or the Microsoft Store placeholder).
+      UV_PYTHON_PREFERENCE: "only-managed",
+      // Everything stays in the app's data folder: no python.exe on the user's
+      // PATH, no registry entry, no download cache elsewhere.
+      UV_PYTHON_INSTALL_DIR: userPath("python"),
+      UV_PYTHON_INSTALL_BIN: "0",
+      UV_PYTHON_INSTALL_REGISTRY: "0",
+      UV_CACHE_DIR: userPath("cache"),
+      // The operating system's certificates, so a company proxy that inspects TLS works.
+      UV_SYSTEM_CERTS: "1",
+    };
     const child = track(spawn(cmd, args, { windowsHide: true, env }), name);
     let out = "";
-    child.stdout.setEncoding("utf8"); // a path may hold multi-byte characters
     child.stdout.on("data", (d) => (out += d));
     child.on("error", reject);
-    child.on("exit", (code) =>
+    // "close", not "exit": stdout may still hold the answer when the process exits.
+    child.on("close", (code) =>
       code === 0 ? resolve(out) : reject(new Error(`${name} failed (exit code ${code})`)),
     );
   });
@@ -146,7 +191,7 @@ function freePort() {
 function engineRequest(method, route, body) {
   return new Promise((resolve) => {
     if (!engine.port) {
-      resolve({ ok: false, error: "The engine is not running." });
+      resolve({ ok: false, error: "The engine is not running.", engineDown: true });
       return;
     }
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
@@ -188,7 +233,11 @@ function engineRequest(method, route, body) {
       },
     );
     req.on("error", (err) =>
-      resolve({ ok: false, error: `The engine did not answer (${err.code || err.message}).` }),
+      resolve({
+        ok: false,
+        error: `The engine did not answer (${err.code || err.message}).`,
+        engineDown: true,
+      }),
     );
     if (payload) req.write(payload);
     req.end();
@@ -198,8 +247,11 @@ function engineRequest(method, route, body) {
 async function waitForEngine(child, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let exited = null;
+  let failed = null;
   child.on("exit", (code) => (exited = code ?? -1));
+  child.on("error", (err) => (failed = err.code || err.message));
   while (Date.now() < deadline) {
+    if (failed !== null) throw new Error(`The engine could not start (${failed}).`);
     if (exited !== null) throw new Error(`The engine stopped during start (exit code ${exited}).`);
     const result = await engineRequest("GET", "/health");
     if (result.ok) return result.data;
@@ -274,29 +326,31 @@ async function startEngine() {
     setPhase("starting");
 
     // GAIK_DESKTOP_USE_ENV=1 (development): model variables come from the shell
-    // the app was started in, not from the settings page.
-    const modelEnv =
-      process.env.GAIK_DESKTOP_USE_ENV === "1" ? {} : settingsToEnv(store.load());
+    // the app was started in, not from the settings page. Otherwise the shell's
+    // model variables are left out, so only the settings page decides.
+    const useShell = process.env.GAIK_DESKTOP_USE_ENV === "1";
     const port = await freePort();
     if (!current()) return; // a newer start, or quitting: do not spawn a second engine
     engine.token = crypto.randomBytes(24).toString("hex");
+    const env = {
+      ...(useShell ? process.env : withoutModelVars(process.env)),
+      ...(useShell ? {} : settingsToEnv(store.load())),
+      GAIK_DESKTOP_TOKEN: engine.token,
+      GAIK_DESKTOP_PORT: String(port),
+      GAIK_DESKTOP_WATCH_PARENT: "1",
+      // Only the engine's own packages: nothing from the user's Python setup.
+      PYTHONPATH: sitePackages(),
+      PYTHONHOME: undefined,
+      PYTHONNOUSERSITE: "1",
+      PYTHONUNBUFFERED: "1",
+      PYTHONUTF8: "1",
+    };
+    secrets = secretValues({ ...process.env, ...env });
     const child = track(
       spawn(python, [path.join(sidecarDir, "server.py")], {
         cwd: app.getPath("temp"),
         windowsHide: true,
-        env: {
-          ...process.env,
-          ...modelEnv,
-          GAIK_DESKTOP_TOKEN: engine.token,
-          GAIK_DESKTOP_PORT: String(port),
-          GAIK_DESKTOP_WATCH_PARENT: "1",
-          // Only the engine's own packages: nothing from the user's Python setup.
-          PYTHONPATH: sitePackages(),
-          PYTHONHOME: undefined,
-          PYTHONNOUSERSITE: "1",
-          PYTHONUNBUFFERED: "1",
-          PYTHONUTF8: "1",
-        },
+        env,
       }),
       "engine",
     );
@@ -439,8 +493,15 @@ handle("settings:save", (form) => {
   try {
     const next = mergeForm(store.load(), form || {});
     store.save(next);
-    startEngine();
-    return { ok: true, settings: publicView(next) };
+    // A first install reads the settings when it starts the engine: restarting
+    // now would throw the download away.
+    const restarting = engine.phase !== "installing";
+    if (restarting) startEngine();
+    return {
+      ok: true,
+      restarting,
+      settings: { ...publicView(next), fromEnvironment: process.env.GAIK_DESKTOP_USE_ENV === "1" },
+    };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -453,7 +514,8 @@ handle("files:pick", async (options) => {
     properties: folder ? ["openDirectory"] : ["openFile", "multiSelections"],
     filters: folder ? undefined : [{ name: "Supported files", extensions }],
   });
-  return result.canceled ? [] : expandPaths(result.filePaths, extensions);
+  // null when the picker was closed, [] when nothing in the choice can be read here
+  return result.canceled ? null : expandPaths(result.filePaths, extensions);
 });
 handle("files:expand", (paths, extensions) =>
   expandPaths(
@@ -524,9 +586,17 @@ handle("data:get", (name) => {
 });
 handle("data:set", (name, value) => {
   if (!DATA_FILES.has(name)) return false;
-  fs.mkdirSync(userPath("data"), { recursive: true });
-  fs.writeFileSync(userPath("data", `${name}.json`), JSON.stringify(value));
-  return true;
+  const file = userPath("data", `${name}.json`);
+  try {
+    fs.mkdirSync(userPath("data"), { recursive: true });
+    // Written beside and then moved over, so a crash mid-write keeps the old history.
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(value));
+    fs.renameSync(`${file}.tmp`, file);
+    return true;
+  } catch (err) {
+    log("app", `Could not save ${name}: ${err.message}`);
+    return false;
+  }
 });
 
 // Made-up invoices and a saved field list for them, so a first try does not
@@ -563,6 +633,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     fs.mkdirSync(userPath("logs"), { recursive: true });
     logStream = fs.createWriteStream(userPath("logs", "desktop.log"), { flags: "w" });
+    secrets = secretValues(process.env); // the install runs before the engine's own are known
     store = createStore(userPath("settings.json"), safeStorage);
     buildMenu();
     createWindow();
