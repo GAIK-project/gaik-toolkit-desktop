@@ -60,16 +60,20 @@ export function useQueue<R>() {
   const patch = (id: string, change: Partial<Item<R>>) =>
     setItems((current) => current.map((i) => (i.id === id ? { ...i, ...change } : i)));
 
-  /** Runs `work` over every file (or only the unfinished ones) and returns the final rows. */
+  /**
+   * Runs `work` over every file (or only the unfinished ones) and returns the final
+   * rows, or null when nothing ran (no files, or a run is already going).
+   */
   const run = useCallback(
     async (
       work: (file: Item<R>) => Promise<ApiResult<R>>,
       options: { onlyPending?: boolean; concurrency?: number } = {},
-    ): Promise<Item<R>[]> => {
+    ): Promise<Item<R>[] | null> => {
       const todo = itemsRef.current.filter((i) => !options.onlyPending || i.status !== "done");
-      if (!todo.length || runningRef.current) return itemsRef.current;
+      if (!todo.length || runningRef.current) return null;
       runningRef.current = true;
       stopRef.current = false;
+      setStopping(false);
       setRunning(true);
       const ids = new Set(todo.map((i) => i.id));
       setItems((current) =>
@@ -87,12 +91,11 @@ export function useQueue<R>() {
           try {
             const answer = await work(file);
             if (!answer.ok && answer.engineDown) {
-              // The engine restarted or stopped: keep this file and the rest for the next run.
+              // The engine restarted or stopped while reading this file, which may be
+              // the cause: it is marked, and the files not started yet wait for the next run.
               stopRef.current = true;
-              patch(file.id, { status: "queued" });
-              continue;
-            }
-            change = answer.ok
+              change = { status: "error", error: "The engine stopped while reading this file." };
+            } else change = answer.ok
               ? { status: "done", result: answer.data }
               : { status: "error", error: answer.error };
           } catch (err) {
@@ -241,18 +244,7 @@ export function extractSheets(fields: SchemaField[], rows: ExtractRow[]): Sheet[
   return sheets;
 }
 
-export function toCsv(sheet: Sheet): string {
-  const cell = (value: unknown) => {
-    const text = String(value ?? "");
-    return /[",\r\n;]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-  };
-  // BOM so Excel reads UTF-8; semicolons so it splits columns in Finnish locales too.
-  return (
-    "﻿" +
-    [sheet.columns, ...sheet.rows].map((row) => row.map(cell).join(";")).join("\r\n") +
-    "\r\n"
-  );
-}
+export { toCsv } from "./csv";
 
 export function when(iso: string): string {
   const date = new Date(iso);

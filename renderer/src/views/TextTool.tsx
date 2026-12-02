@@ -62,6 +62,7 @@ export function TextTool({
 
   const run = async () => {
     const rows = await queue.run(work, { onlyPending: pending, concurrency });
+    if (!rows) return; // nothing ran
     const done = rows.filter((r) => r.result);
     if (done.length) {
       saveRun({

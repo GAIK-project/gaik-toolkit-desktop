@@ -140,6 +140,7 @@ export function Extract({
       (file) => gaik.api<Result>("/extract", { schema_id: schemaId, path: file.path, mode }),
       { onlyPending },
     );
+    if (!rows) return; // nothing ran
     const finished = rows.filter((r) => r.status === "done" || r.status === "error");
     if (finished.length) {
       saveRun({

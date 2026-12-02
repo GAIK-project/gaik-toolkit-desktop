@@ -57,6 +57,7 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
       (file) => gaik.api<ClassifyResult>("/classify", { path: file.path, classes: all }),
       { onlyPending: pending && !added },
     );
+    if (!rows) return; // nothing ran
     const finished = rows.filter((r) => r.status === "done" || r.status === "error");
     if (finished.length) {
       saveRun({
@@ -137,7 +138,7 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
             extensions={CLASSIFIABLE}
             onAdd={queue.add}
             empty={!queue.items.length}
-            hint="PDF, Word, PNG and JPEG files. Each gets one of your classes, or unknown when none fits. The first page goes to your model."
+            hint="PDF, Word, PNG and JPEG files. Each gets one of your classes, or unknown when none fits. The start of each document goes to your model."
             toolbar={<ClassifyExports rows={rows} name="classification" />}
           >
             <ClassifyTable rows={rows} />

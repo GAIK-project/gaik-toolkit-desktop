@@ -267,14 +267,17 @@ def test_a_broken_saved_field_list_is_a_clear_error(client):
 
 def test_excel_export_keeps_text_that_starts_with_equals_as_text(client, tmp_path):
     target = tmp_path / "eq.xlsx"
-    sheets = [{"name": "R", "columns": ["Text"], "rows": [['=HYPERLINK("x")']]}]
+    rows = [["plain", 1]] * 2000 + [["ok", '=HYPERLINK("x")']]
+    sheets = [{"name": "R", "columns": ["Text", "=Total"], "rows": rows}]
     response = client.post(
         "/export/xlsx", headers=AUTH, json={"path": str(target), "sheets": sheets}
     )
     assert response.status_code == 200
-    cell = load_workbook(target)["R"]["A2"]
-    assert cell.value == '=HYPERLINK("x")'
-    assert cell.data_type == "s"
+    book = load_workbook(target)["R"]
+    for cell, value in ((book["B1"], "=Total"), (book["B2002"], '=HYPERLINK("x")')):
+        assert cell.value == value
+        assert cell.data_type == "s"
+    assert book["B2"].value == 1
 
 
 @pytest.mark.parametrize("mode", ["auto", "vision"])
@@ -290,14 +293,14 @@ def test_a_password_protected_pdf_is_a_clear_error(client, tmp_path, mode):
     assert "password protected" in response.json()["error"]
 
 
-def test_only_the_first_page_decides_whether_a_pdf_is_a_scan(tmp_path):
+def test_a_pdf_is_a_scan_only_when_it_has_no_text_at_all(tmp_path, scanned_pdf):
     doc = pymupdf.open()
-    doc.new_page()  # a scanned cover page
+    doc.new_page()  # a cover page without text
     doc.new_page().insert_text((72, 90), "Plenty of text on page two. " * 20)
     path = tmp_path / "cover.pdf"
     doc.save(path)
-    assert server.first_page_is_scan(path)
-    assert server.local_text(path) is not None  # the whole file has a text layer
+    assert not server.has_no_text(path)  # the classifier reads its text
+    assert server.has_no_text(scanned_pdf)
 
 
 def _free_port() -> int:
@@ -389,11 +392,14 @@ def test_the_engine_stops_when_its_parent_is_gone():
         deadline = time.time() + 20
         while time.time() < deadline:
             try:
-                _request(port, "GET", "/health", timeout=2)
+                # Windows refuses a closed local port only after about 2 s of retries.
+                _request(port, "GET", "/health", timeout=5)
             except urllib.error.HTTPError:
                 pass  # something still answers
-            except OSError:
-                return  # nothing answers on the port: the engine is gone
+            except (urllib.error.URLError, OSError) as exc:
+                if isinstance(getattr(exc, "reason", exc), ConnectionError):
+                    return  # the port refuses connections: the engine is gone
+                # a timeout: the engine is still there, only not answering
             time.sleep(0.5)
         raise AssertionError("the engine outlived its parent")
     finally:

@@ -124,11 +124,9 @@ def _open_pdf(path: Path):
     return doc
 
 
-def first_page_is_scan(path: Path) -> bool:
-    """True when a PDF's first page has no text layer to speak of."""
-    with _open_pdf(path) as doc:
-        text = doc[0].get_text() if doc.page_count else ""
-    return len(text.strip()) < MIN_CHARS_PER_PAGE
+def has_no_text(path: Path) -> bool:
+    """True when a whole PDF holds less text than one page would: a scan."""
+    return len(pdf_text(path)[0]) < MIN_CHARS_PER_PAGE
 
 
 def pdf_text(path: Path) -> tuple[str, int]:
@@ -401,9 +399,9 @@ def classify(body: ClassifyRequest):
     classes = [c.strip() for c in body.classes if c.strip()]
     if len(classes) < 2:
         raise UserError("Add at least two classes.")
-    # The classifier reads a PDF's first page. When that page is a scan, it reads
-    # it as a page image.
-    scan = path.suffix.lower() == ".pdf" and first_page_is_scan(path)
+    # The classifier reads the start of a PDF's text. A PDF with no text at all is a
+    # scan: the classifier's vision parser reads its first page as an image instead.
+    scan = path.suffix.lower() == ".pdf" and has_no_text(path)
     result = DocumentClassifier(config=llm_config()).classify(
         str(path), classes, parser="vision" if scan else None
     )
@@ -457,12 +455,13 @@ def export_xlsx(body: ExportRequest):
         used.add(name.lower())
         ws = workbook.create_sheet(name)
         columns = [str(c) for c in sheet.get("columns", [])]
-        for row in [columns, *sheet.get("rows", [])]:
-            ws.append([_cell(v) for v in row])
-            for cell in ws[ws.max_row]:
+        for number, row in enumerate([columns, *sheet.get("rows", [])], start=1):
+            values = [_cell(v) for v in row]
+            ws.append(values)
+            for col, value in enumerate(values, start=1):
                 # Text from a document stays text: openpyxl would write "=..." as a formula.
-                if isinstance(cell.value, str) and cell.value.startswith("="):
-                    cell.data_type = "s"
+                if isinstance(value, str) and value.startswith("="):
+                    ws.cell(row=number, column=col).data_type = "s"
         for cell in ws[1]:
             cell.font = Font(bold=True)
         ws.freeze_panes = "A2"
