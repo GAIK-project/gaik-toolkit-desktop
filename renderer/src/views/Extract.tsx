@@ -119,13 +119,16 @@ export function Extract({
 
   const run = async (onlyPending: boolean) => {
     setError(null);
-    if (!schema) return;
+    if (!schema || busy) return;
     // The engine forgets field lists when it restarts, for example after a settings
     // change. Load this one again first: it is rebuilt as saved, with no model call.
+    // Busy until the run starts, so a second click cannot start a second run.
+    setBusy(true);
     const restored = await gaik.api<Schema>("/schema/restore", {
       requirements: schema.text,
       requirements_json: schema.requirements_json,
     });
+    setBusy(false);
     if (!restored.ok) {
       setError(restored.error);
       return;
@@ -137,6 +140,7 @@ export function Extract({
       (file) => gaik.api<Result>("/extract", { schema_id: schemaId, path: file.path, mode }),
       { onlyPending },
     );
+    if (!rows) return; // nothing ran
     const finished = rows.filter((r) => r.status === "done" || r.status === "error");
     if (finished.length) {
       saveRun({
@@ -164,7 +168,7 @@ export function Extract({
   }));
   const exportRows: ExtractRow[] = rows;
   const selectedRow = rows.find((r) => r.id === selected && r.record);
-  const pending = queue.items.some((i) => i.status !== "done");
+  const pending = !queue.items.length || queue.items.some((i) => i.status !== "done");
   const ready = usable(engine, true);
   const fieldsChanged = !schema || schema.text !== text.trim();
 
@@ -183,6 +187,7 @@ export function Extract({
         ) : (
           <RunButton
             running={queue.running}
+            stopping={queue.stopping}
             disabled={!ready || busy || !queue.items.length}
             done={queue.done}
             total={queue.items.length}
@@ -196,7 +201,7 @@ export function Extract({
         <EngineNotice engine={engine} needsModel onOpenSettings={onOpenSettings} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 px-5 pb-5">
-          <section className="shrink-0 rounded-lg border border-line bg-panel p-3">
+          <fieldset disabled={queue.running || busy} className="m-0 min-w-0 shrink-0 rounded-lg border border-line bg-panel p-3">
             <label htmlFor="fields" className="font-medium">
               What to extract from each file
             </label>
@@ -270,6 +275,7 @@ export function Extract({
                       onChange={(e) => setNaming(e.target.value)}
                       onKeyDown={(e) => e.key === "Escape" && setNaming(null)}
                       placeholder="Name"
+                      aria-label="Name of the field list"
                       maxLength={40}
                       className={`${inputClass} h-8 w-40`}
                     />
@@ -321,7 +327,7 @@ export function Extract({
               </div>
             )}
             {error && <p className="selectable mt-2 text-danger">{error}</p>}
-          </section>
+          </fieldset>
 
           <div className="flex min-h-0 flex-1 gap-3">
             <FileDrop

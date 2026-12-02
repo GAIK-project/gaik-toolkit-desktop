@@ -24,7 +24,7 @@ export interface Seed {
 export function App() {
   // A first-time user lands on the guide; someone with finished runs on Extract.
   const [view, setView] = useState<View | null>(null);
-  const [engine, setEngine] = useState<EngineState>({ phase: "starting", error: null, health: null, log: [] });
+  const [engine, setEngine] = useState<EngineState>({ phase: "starting", error: null, health: null, progress: null });
   const [seed, setSeed] = useState<Seed | null>(null);
 
   useEffect(() => {

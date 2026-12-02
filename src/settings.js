@@ -53,6 +53,30 @@ function settingsToEnv(settings) {
   return { ...env, ...parseEnvLines(s.extraEnv) };
 }
 
+// The variables gaik picks its provider, model and keys from.
+const MODEL_ENV =
+  /^(LLM_\w+|AZURE_\w+|OPENAI_\w+|ANTHROPIC_\w+|GEMINI_\w+|GOOGLE_\w+|AITTA_\w+|LITELLM_\w+|EMBEDDING_MODEL)$/i;
+
+/** The environment without gaik's model variables, so the shell's keys are not used by accident. */
+function withoutModelVars(env) {
+  return Object.fromEntries(Object.entries(env || {}).filter(([key]) => !MODEL_ENV.test(key)));
+}
+
+/** Values of the variables that hold a key, token or password, longest first. */
+function secretValues(env) {
+  return Object.entries(env || {})
+    .filter(([key, value]) => /KEY|TOKEN|SECRET|PASSWORD/i.test(key) && String(value ?? "").length >= 8)
+    .map(([, value]) => String(value))
+    .sort((a, b) => b.length - a.length);
+}
+
+/** Replaces every secret in a line of text, and the user and password in an address. */
+function redact(text, secrets) {
+  let out = String(text);
+  for (const secret of secrets || []) out = out.split(secret).join("[hidden]");
+  return out.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, "$1[hidden]@");
+}
+
 function isConfigured(settings) {
   const s = settings || {};
   if (s.provider === "openai") return Boolean(s.openaiApiKey);
@@ -130,6 +154,9 @@ function createStore(file, safeStorage) {
 module.exports = {
   parseEnvLines,
   settingsToEnv,
+  withoutModelVars,
+  secretValues,
+  redact,
   isConfigured,
   publicView,
   mergeForm,

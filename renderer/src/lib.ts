@@ -28,7 +28,9 @@ export function stem(name: string): string {
 export function useQueue<R>() {
   const [items, setItems] = useState<Item<R>[]>([]);
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const stopRef = useRef(false);
+  const runningRef = useRef(false); // a second start before the first has rendered
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
@@ -58,15 +60,20 @@ export function useQueue<R>() {
   const patch = (id: string, change: Partial<Item<R>>) =>
     setItems((current) => current.map((i) => (i.id === id ? { ...i, ...change } : i)));
 
-  /** Runs `work` over every file (or only the unfinished ones) and returns the final rows. */
+  /**
+   * Runs `work` over every file (or only the unfinished ones) and returns the final
+   * rows, or null when nothing ran (no files, or a run is already going).
+   */
   const run = useCallback(
     async (
       work: (file: Item<R>) => Promise<ApiResult<R>>,
       options: { onlyPending?: boolean; concurrency?: number } = {},
-    ): Promise<Item<R>[]> => {
+    ): Promise<Item<R>[] | null> => {
       const todo = itemsRef.current.filter((i) => !options.onlyPending || i.status !== "done");
-      if (!todo.length) return itemsRef.current;
+      if (!todo.length || runningRef.current) return null;
+      runningRef.current = true;
       stopRef.current = false;
+      setStopping(false);
       setRunning(true);
       const ids = new Set(todo.map((i) => i.id));
       setItems((current) =>
@@ -83,7 +90,12 @@ export function useQueue<R>() {
           let change: Partial<Item<R>>;
           try {
             const answer = await work(file);
-            change = answer.ok
+            if (!answer.ok && answer.engineDown) {
+              // The engine restarted or stopped while reading this file, which may be
+              // the cause: it is marked, and the files not started yet wait for the next run.
+              stopRef.current = true;
+              change = { status: "error", error: "The engine stopped while reading this file." };
+            } else change = answer.ok
               ? { status: "done", result: answer.data }
               : { status: "error", error: answer.error };
           } catch (err) {
@@ -96,7 +108,9 @@ export function useQueue<R>() {
       await Promise.all(
         Array.from({ length: Math.min(options.concurrency ?? 3, todo.length) }, worker),
       );
+      runningRef.current = false;
       setRunning(false);
+      setStopping(false);
       return itemsRef.current.map((i) => {
         const change = final.get(i.id);
         return change ? { ...i, ...change } : ids.has(i.id) ? { ...i, status: "queued" } : i;
@@ -107,10 +121,11 @@ export function useQueue<R>() {
 
   const stop = useCallback(() => {
     stopRef.current = true;
+    setStopping(true);
   }, []);
 
   const done = items.filter((i) => i.status === "done" || i.status === "error").length;
-  return { items, add, remove, clear, reset, run, stop, running, done };
+  return { items, add, remove, clear, reset, run, stop, running, stopping, done };
 }
 
 // ---------------------------------------------------------------------------
@@ -229,18 +244,7 @@ export function extractSheets(fields: SchemaField[], rows: ExtractRow[]): Sheet[
   return sheets;
 }
 
-export function toCsv(sheet: Sheet): string {
-  const cell = (value: unknown) => {
-    const text = String(value ?? "");
-    return /[",\n;]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-  };
-  // BOM so Excel reads UTF-8; semicolons so it splits columns in Finnish locales too.
-  return (
-    "﻿" +
-    [sheet.columns, ...sheet.rows].map((row) => row.map(cell).join(";")).join("\r\n") +
-    "\r\n"
-  );
-}
+export { toCsv } from "./csv";
 
 export function when(iso: string): string {
   const date = new Date(iso);

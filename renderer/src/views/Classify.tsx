@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { gaik, type EngineState } from "../bridge";
-import { DOCUMENTS, saveRun, useQueue } from "../lib";
+import { saveRun, useQueue } from "../lib";
 import { ClassifyExports, ClassifyTable, type ClassifyResult } from "../results";
 import {
   EngineNotice,
@@ -14,36 +14,55 @@ import {
   usable,
 } from "../ui";
 
+// The formats gaik's DocumentClassifier reads.
+const CLASSIFIABLE = ["pdf", "docx", "png", "jpg", "jpeg"];
+
+/** The classes with the comma-separated ones typed in `draft` added, each once. */
+function mergeClasses(classes: string[], draft: string): string[] {
+  const next = [...classes];
+  for (const c of draft.split(",").map((x) => x.trim())) {
+    if (c && !next.some((x) => x.toLowerCase() === c.toLowerCase())) next.push(c);
+  }
+  return next;
+}
+
 export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOpenSettings: () => void }) {
   const queue = useQueue<ClassifyResult>();
   const [classes, setClasses] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
-  // A class list that changed makes every earlier answer out of date.
-  const reset = queue.reset;
-  useEffect(() => reset(), [classes, reset]);
 
   const ready = usable(engine, true);
-  const pending = queue.items.some((i) => i.status !== "done");
+  const pending = !queue.items.length || queue.items.some((i) => i.status !== "done");
 
+  // A class list that changed makes every earlier answer out of date.
+  const changeClasses = (next: string[]) => {
+    setClasses(next);
+    queue.reset();
+  };
+  // Classes still in the input count: clicking Classify adds them first.
+  const merged = mergeClasses(classes, draft);
+  const classCount = merged.length;
   const addDraft = () => {
-    const fresh = draft
-      .split(",")
-      .map((c) => c.trim())
-      .filter((c) => c && !classes.some((x) => x.toLowerCase() === c.toLowerCase()));
-    if (fresh.length) setClasses([...classes, ...fresh]);
     setDraft("");
+    if (merged.length !== classes.length) changeClasses(merged);
   };
 
   const run = async () => {
+    if (merged.length < 2) return;
+    const all = merged;
+    setDraft("");
+    const added = all.length !== classes.length;
+    if (added) setClasses(all); // and every file is read again below
     const rows = await queue.run(
-      (file) => gaik.api<ClassifyResult>("/classify", { path: file.path, classes }),
-      { onlyPending: pending },
+      (file) => gaik.api<ClassifyResult>("/classify", { path: file.path, classes: all }),
+      { onlyPending: pending && !added },
     );
+    if (!rows) return; // nothing ran
     const finished = rows.filter((r) => r.status === "done" || r.status === "error");
     if (finished.length) {
       saveRun({
         tool: "classify",
-        title: classes.join(", "),
+        title: all.join(", "),
         count: finished.length,
         data: { rows: finished.map((r) => ({ id: r.id, name: r.name, status: r.status, result: r.result, error: r.error })) },
       });
@@ -65,7 +84,8 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
       <ViewHeader title="Classify">
         <RunButton
           running={queue.running}
-          disabled={!ready || classes.length < 2 || !queue.items.length}
+          stopping={queue.stopping}
+          disabled={!ready || classCount < 2 || !queue.items.length}
           done={queue.done}
           total={queue.items.length}
           onRun={run}
@@ -77,7 +97,7 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
         <EngineNotice engine={engine} needsModel onOpenSettings={onOpenSettings} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 px-5 pb-5">
-          <section className="shrink-0 rounded-lg border border-line bg-panel p-3">
+          <fieldset disabled={queue.running} className="m-0 min-w-0 shrink-0 rounded-lg border border-line bg-panel p-3">
             <label htmlFor="classes" className="font-medium">
               Classes
             </label>
@@ -89,7 +109,7 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
                     type="button"
                     aria-label={`Remove the class ${c}`}
                     className="press opacity-60 hover:opacity-100"
-                    onClick={() => setClasses(classes.filter((x) => x !== c))}
+                    onClick={() => changeClasses(classes.filter((x) => x !== c))}
                   >
                     <X className="size-3.5" />
                   </button>
@@ -104,7 +124,7 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
                     e.preventDefault();
                     addDraft();
                   } else if (e.key === "Backspace" && !draft && classes.length) {
-                    setClasses(classes.slice(0, -1));
+                    changeClasses(classes.slice(0, -1));
                   }
                 }}
                 onBlur={addDraft}
@@ -112,13 +132,13 @@ export function Classify({ engine, onOpenSettings }: { engine: EngineState; onOp
                 className={`${inputClass} h-8 min-w-48 flex-1`}
               />
             </div>
-            {classes.length === 1 && <p className="mt-1.5 text-xs text-muted">Add at least two classes.</p>}
-          </section>
+            {classCount === 1 && <p className="mt-1.5 text-xs text-muted">Add at least two classes.</p>}
+          </fieldset>
           <FileDrop
-            extensions={DOCUMENTS}
+            extensions={CLASSIFIABLE}
             onAdd={queue.add}
             empty={!queue.items.length}
-            hint="Each file gets one of your classes, or unknown when none fits. The start of each document goes to your model."
+            hint="PDF, Word, PNG and JPEG files. Each gets one of your classes, or unknown when none fits. The start of each document goes to your model."
             toolbar={<ClassifyExports rows={rows} name="classification" />}
           >
             <ClassifyTable rows={rows} />

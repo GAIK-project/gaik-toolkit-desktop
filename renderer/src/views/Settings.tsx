@@ -1,9 +1,10 @@
 import { Check, Loader2 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { gaik, type EngineState, type SettingsView } from "../bridge";
 import { Button, ViewHeader, cx, inputClass } from "../ui";
 
 const SAVED = "Saved. Leave blank to keep it.";
+type Secret = "azureApiKey" | "openaiApiKey" | "extraEnv";
 
 export function Settings({ engine }: { engine: EngineState }) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
@@ -17,6 +18,8 @@ export function Settings({ engine }: { engine: EngineState }) {
     extraEnv: "",
   });
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [clear, setClear] = useState<Secret[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<{ state: "idle" | "running" | "ok" | "bad"; text?: string }>({ state: "idle" });
   const [info, setInfo] = useState<{ version: string; dataFolder: string } | null>(null);
@@ -40,19 +43,48 @@ export function Settings({ engine }: { engine: EngineState }) {
     gaik.app.info().then(setInfo);
   }, []);
 
-  const set = (key: keyof typeof form) => (e: { target: { value: string } }) =>
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => {
+    setSaved(null);
     setForm((f) => ({ ...f, [key]: e.target.value }));
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
     setError(null);
+    setSaved(null);
     setTest({ state: "idle" });
-    const result = await gaik.settings.save(form);
+    // Only keys of the chosen provider are removed: a hidden field keeps its key.
+    const shown: Secret[] = ["extraEnv", form.provider === "openai" ? "openaiApiKey" : "azureApiKey"];
+    const result = await gaik.settings.save({ ...form, clear: clear.filter((c) => shown.includes(c)) });
     setSaving(false);
-    if (result.ok && result.settings) fill(result.settings);
-    else setError(result.error ?? "Could not save the settings.");
+    if (result.ok && result.settings) {
+      fill(result.settings);
+      setClear([]);
+      setSaved(result.restarting ? "Saved. The engine restarts with it." : "Saved. The engine uses it once installed.");
+    } else setError(result.error ?? "Could not save the settings.");
   };
+
+  /** A saved secret can be removed: the field then stays empty until the form is saved. */
+  const removable = (name: Secret, isSet: boolean) =>
+    isSet && (
+      <button
+        type="button"
+        className="press text-xs text-muted hover:text-ink"
+        onClick={() => {
+          setSaved(null);
+          setClear((c) => (c.includes(name) ? c.filter((x) => x !== name) : [...c, name]));
+        }}
+      >
+        {clear.includes(name) ? "Keep" : "Remove"}
+      </button>
+    );
+  const secretProps = (name: Secret, isSet: boolean, saved = SAVED, empty?: string) => ({
+    value: clear.includes(name) ? "" : form[name],
+    onChange: set(name),
+    disabled: clear.includes(name),
+    placeholder: clear.includes(name) ? "Removed when you save" : isSet ? saved : empty,
+  });
 
   const runTest = async () => {
     setTest({ state: "running" });
@@ -102,56 +134,61 @@ export function Settings({ engine }: { engine: EngineState }) {
                     className={inputClass}
                   />
                 </Field>
-                <Field label="API key">
+                <Field label="API key" action={removable("azureApiKey", settings.azureApiKeySet)}>
                   <input
                     type="password"
                     autoComplete="off"
-                    value={form.azureApiKey}
-                    onChange={set("azureApiKey")}
-                    placeholder={settings.azureApiKeySet ? SAVED : ""}
+                    {...secretProps("azureApiKey", settings.azureApiKeySet)}
                     className={inputClass}
                   />
                 </Field>
-                <Field label="API version" hint='Leave empty for "latest".'>
+                <Field label="API version">
                   <input value={form.azureApiVersion} onChange={set("azureApiVersion")} placeholder="latest" className={inputClass} />
                 </Field>
               </>
             ) : (
-              <Field label="API key">
+              <Field label="API key" action={removable("openaiApiKey", settings.openaiApiKeySet)}>
                 <input
                   type="password"
                   autoComplete="off"
-                  value={form.openaiApiKey}
-                  onChange={set("openaiApiKey")}
-                  placeholder={settings.openaiApiKeySet ? SAVED : ""}
+                  {...secretProps("openaiApiKey", settings.openaiApiKeySet)}
                   className={inputClass}
                 />
               </Field>
             )}
-            <Field label="Model" hint={azure ? "The deployment name. Empty uses gpt-6-luna." : "Empty uses gpt-6-luna."}>
+            <Field label={azure ? "Deployment" : "Model"}>
               <input value={form.model} onChange={set("model")} placeholder="gpt-6-luna" className={inputClass} />
             </Field>
             <Field
-              label="Other environment variables"
-              hint="Optional, one KEY=VALUE per line. For another gaik provider, set LLM_PROVIDER and its variables here."
+              label="Other environment variables (optional)"
+              action={removable("extraEnv", settings.extraEnvSet)}
             >
               <textarea
-                value={form.extraEnv}
-                onChange={set("extraEnv")}
                 rows={3}
                 spellCheck={false}
-                placeholder={settings.extraEnvSet ? SAVED : ""}
+                {...secretProps(
+                  "extraEnv",
+                  settings.extraEnvSet,
+                  "Saved. Leave blank to keep it, or type KEY=VALUE lines to replace it.",
+                  "One KEY=VALUE per line, for example\nLLM_PROVIDER=aitta\nAITTA_API_KEY=…",
+                )}
                 className={`${inputClass} resize-y font-mono text-xs`}
               />
             </Field>
             {error && <p className="selectable text-danger">{error}</p>}
             <div className="flex flex-wrap items-center gap-2">
               <Button type="submit" variant="primary" disabled={saving}>
-                {saving ? "Saving…" : "Save and restart engine"}
+                {saving ? "Saving…" : engine.phase === "installing" ? "Save" : "Save and restart engine"}
               </Button>
               <Button onClick={runTest} disabled={engine.phase !== "ready" || !health?.configured || test.state === "running"}>
                 Test connection
               </Button>
+              {saved && !test.text && test.state !== "running" && (
+                <span className="rise flex items-center gap-1 text-muted" role="status">
+                  <Check className="size-4 text-ok" />
+                  {saved}
+                </span>
+              )}
               {test.state === "running" && <Loader2 className="spin size-4 text-accent" />}
               {test.text && (
                 <span className={cx("rise selectable flex items-center gap-1", test.state === "ok" ? "text-ok" : "text-danger")}>
@@ -167,7 +204,13 @@ export function Settings({ engine }: { engine: EngineState }) {
             <dl className="selectable mt-3 grid grid-cols-[9rem_1fr] gap-y-1.5">
               <dt className="text-muted">Status</dt>
               <dd className={engine.phase === "error" ? "text-danger" : undefined}>
-                {engine.phase === "ready" ? "Running" : engine.phase === "error" ? engine.error : "Starting"}
+                {engine.phase === "ready"
+                  ? "Running"
+                  : engine.phase === "error"
+                    ? engine.error
+                    : engine.phase === "installing"
+                      ? "Installing"
+                      : "Starting"}
               </dd>
               <dt className="text-muted">GAIK toolkit</dt>
               <dd>{health ? health.gaik : "—"}</dd>
@@ -189,14 +232,18 @@ export function Settings({ engine }: { engine: EngineState }) {
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/** A label, an optional action beside it (kept outside the label), and one input. */
+function Field({ label, action, children }: { label: string; action?: ReactNode; children: React.ReactElement<{ id?: string }> }) {
+  const id = useId();
   return (
-    <label className="grid gap-1">
-      <span className="font-medium">
-        {label}
-        {hint && <span className="ml-2 font-normal text-muted">{hint}</span>}
-      </span>
-      {children}
-    </label>
+    <div className="grid gap-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <label htmlFor={id} className="font-medium">
+          {label}
+        </label>
+        {action}
+      </div>
+      {cloneElement(children, { id })}
+    </div>
   );
 }
